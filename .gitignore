@@ -1,0 +1,16 @@
+*.o
+*.elf
+*.bin
+*.map
+test-platform
+test-usb
+test-debug
+test-swio
+/test-*-n0.*
+/build-recovery/
+/build-falcon/
+/.agents/
+/.codex/
+/analysis/
+/diagnostics/
+/spi_probe/

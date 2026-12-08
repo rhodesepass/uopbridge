@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "recovery.h"
+
+extern const u8 recovery_bridge[], recovery_bridge_end[];
+
+void recovery_failed(void)
+{
+    mmio_fence();
+    __asm__ volatile("fence.i; jr %0" :: "r"(0x20UL) : "memory");
+    __builtin_unreachable();
+}
+
+void recovery_main(void)
+{
+    if (!epass_enable_periph_pll() || recovery_dram_init() < 36UL * 1024 * 1024 ||
+        !recovery_display())
+        recovery_failed();
+
+    size_t size = recovery_bridge_end - recovery_bridge;
+    memcpy((void *)RECOVERY_BRIDGE_ADDR, recovery_bridge, size);
+    mmio_fence();
+    __asm__ volatile("fence.i" ::: "memory");
+    ((void (*)(void))RECOVERY_BRIDGE_ADDR)();
+    recovery_failed();
+}
