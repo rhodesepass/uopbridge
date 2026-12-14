@@ -32,16 +32,12 @@ bridge_entry:
     csrw mtvec, t0
     j common_entry
 dfu_entry:
-    /* U-Boot hands off in S-mode with DDR and the panel already active. */
-    csrci sstatus, 2
-    csrw sie, zero
-    la t0, trap
-    csrw stvec, t0
-    /* mstm_clear only clears the magic. Bit 5 selects the USB interface. */
+    /* srgnboot keeps the panel active and selects WebUSB through mailbox bit 5. */
     lui a0, 0x40100
     lbu a0, 9(a0)
     andi a0, a0, 0x20
     ori a0, a0, 1
+    j bridge_entry
 common_entry:
     fence.i
     .option push
