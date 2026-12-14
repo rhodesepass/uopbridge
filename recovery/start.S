@@ -2,6 +2,20 @@
 .section .text.entry, "ax"
 .global _start
 _start:
+    .option push
+    .option norvc
+    j recovery_entry
+    .option pop
+
+    /* BootROM enters at eGON + 0x60; keep BI01 at eGON + 0x78 like srgnboot. */
+    .org 0x18
+    .ascii "BI01"
+    .word 768
+    .global srgn_bootinfo
+srgn_bootinfo:
+    .zero 768
+
+recovery_entry:
     csrci mstatus, 8
     csrw mie, zero
     csrw 0x7c1, zero

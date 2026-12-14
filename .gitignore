@@ -6,6 +6,7 @@ test-platform
 test-usb
 test-debug
 test-swio
+test-gear
 /test-*-n0.*
 /build-recovery/
 /build-falcon/
