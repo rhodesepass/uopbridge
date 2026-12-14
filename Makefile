@@ -49,6 +49,7 @@ $(RECOVERY_DIR)/d1s-recovery.raw: $(RECOVERY_DIR)/d1s-recovery.elf
 $(RECOVERY_DIR)/d1s-recovery-spl.bin: $(RECOVERY_DIR)/d1s-recovery.raw $(SRAM)/egon.py
 	$(PYTHON) $(SRAM)/egon.py $< $@
 
+$(BRIDGE_PREFIX)swio.o: CPPFLAGS += -DCH32_SWIO_USB_BRIDGE
 $(BRIDGE_PREFIX)swio.o $(BRIDGE_PREFIX)ch32_flash.o: $(BRIDGE_PREFIX)%.o: $(BOOT_COMMON)/%.c $(CH32_HEADERS) Makefile | $(BRIDGE_DIR)
 	$(CC) $(CPPFLAGS) $(BRIDGE_CFLAGS) -c $< -o $@
 $(BRIDGE_PREFIX)display.o $(BRIDGE_PREFIX)dram.o $(BRIDGE_PREFIX)runtime.o: $(BRIDGE_PREFIX)%.o: $(SRAM)/%.c $(SRAM)/platform.h $(SRAM)/dram.h $(SRAM)/panel.h Makefile | $(BRIDGE_DIR)
@@ -78,7 +79,7 @@ test-debug: test_debug.c debug.c debug.h usb.h $(CH32_HEADERS)
 	$(HOSTCC) $(CPPFLAGS) -std=c11 -O2 -Wall -Wextra -Werror test_debug.c debug.c -o test-debug
 	./test-debug
 test-swio: test_swio.c $(BOOT_COMMON)/swio.c $(CH32_HEADERS)
-	$(HOSTCC) $(CPPFLAGS) -std=c11 -O2 -Wall -Wextra -Werror test_swio.c -o test-swio
+	$(HOSTCC) $(CPPFLAGS) -DCH32_SWIO_USB_BRIDGE -std=c11 -O2 -Wall -Wextra -Werror test_swio.c -o test-swio
 	./test-swio
 test-usb: test_usb.c usb.c usb.h platform.h debug.h $(CH32_HEADERS)
 	$(HOSTCC) $(CPPFLAGS) -std=c11 -O2 -Wall -Wextra -Werror test_usb.c -o test-usb
