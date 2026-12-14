@@ -261,6 +261,11 @@ void bridge_main(unsigned mode)
     bridge_web = (mode & 0x20) != 0;
     if (!rescue)
         maintenance_display();
+#ifndef BRIDGE_TEST
+    /* Instruction fetch and frame data accesses affect the short SWIO pulses in DDR. */
+    if (!bridge_web)
+        __asm__ volatile("csrsi 0x7c1, 3\nfence.i" ::: "memory");
+#endif
     platform_init();
     if (bridge_web && !rescue) prepare_next_boot();
     usb_init();
