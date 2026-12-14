@@ -4,12 +4,11 @@
 extern void delay_us(uint32_t us);
 extern bool uart_set_line(uint32_t baud, uint8_t stop, uint8_t parity, uint8_t bits);
 extern void esp_control(uint16_t bits);
+extern void bridge_esp_download(void);
 extern void bridge_reset(void);
 extern void bridge_finish(bool reset_esp);
 extern void debug_reset(void);
-#ifdef EPASS_RESCUE_DISPLAY
-extern void rescue_reset(void);
-#endif
+extern void bridge_reboot(void);
 
 #define USB_BASE 0x04100000UL
 #define CCU_BASE 0x02001000UL
@@ -67,6 +66,27 @@ static inline uintptr_t mmio(uintptr_t address)
 enum { COMMAND_EP = 1, FLASH_EP = 2, CDC_EP = 3, CDC_NOTIFY_EP = 4 };
 enum { CDC_INTERFACE = 1 };
 
+extern bool bridge_web;
+static const uint8_t web_device_desc[] = {
+    18, 1, 0x10, 0x01, 0, 0, 0, 64,
+    0x86, 0x1a, 0x10, 0x80, 0x19, 0x02, 1, 2, 3, 1
+};
+static const uint8_t web_config_desc[] = {
+    9, 2, 32, 0, 1, 1, 0, 0x80, 50,
+    9, 4, 0, 0, 2, 0xff, 0x45, 0x50, 0,
+    7, 5, 0x80 | CDC_EP, 2, 64, 0, 0,
+    7, 5, CDC_EP, 2, 64, 0, 0,
+};
+static const uint8_t ms_string[] = {
+    18, 3, 'M', 0, 'S', 0, 'F', 0, 'T', 0, '1', 0, '0', 0, '0', 0, 0x51, 0
+};
+static const uint8_t ms_compat[40] = {
+    40, 0, 0, 0, 0, 1, 4, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 'W', 'I', 'N', 'U', 'S', 'B'
+};
+static char web_serial[36] = "EP-";
+extern bool bridge_rx_idle(void);
+
 static const uint8_t device_desc[] = {
     18, 1, 0x10, 0x01, 0xef, 2, 1, 64,
     0x86, 0x1a, 0x10, 0x80, 0x18, 0x02, 1, 2, 3, 1
@@ -90,9 +110,10 @@ static const uint8_t config_desc[] = {
     7, 5, 0x80 | CDC_EP, 2, 64, 0, 0,
     7, 5, CDC_EP, 2, 64, 0, 0,
 };
+static const char strings[][sizeof("D1s UART + SWIO")] = {"", "ePass", "D1s UART + SWIO", "D1S-C3-0001"};
 static const uint8_t language_desc[] = {4, 3, 9, 4};
-static const char *const strings[] = {"", "ePass", "D1s UART + SWIO", "D1S-C3-0001"};
-static uint8_t reply[64];
+/* The longest dynamic reply is a two-byte header plus UTF-16LE text. */
+static uint8_t reply[2 * sizeof(web_serial)];
 static uint8_t line_coding[7] = {0x00, 0xc2, 1, 0, 0, 0, 8};
 static const uint8_t *control_data;
 static unsigned control_left;
@@ -104,8 +125,8 @@ struct bulk_state {
 static struct bulk_state bulk_states[CDC_EP + 1];
 static uint8_t configuration, pending_address;
 static unsigned halted;
-static enum { IDLE, DATA_IN, LINE_OUT, STATUS_IN, ADDRESS_IN, RESCUE_RESET_IN,
-              FINISH_FRAME_IN, FINISH_RESET_IN } ep0_state;
+static enum { IDLE, DATA_IN, LINE_OUT, STATUS_IN, ADDRESS_IN, REBOOT_IN,
+              FINISH_FRAME_IN, FINISH_RESET_IN, ESP_DOWNLOAD_IN } ep0_state;
 
 static uint16_t le16(const uint8_t *p)
 {
@@ -195,6 +216,7 @@ static void control_send(const uint8_t *data, unsigned n, unsigned requested)
 
 static unsigned endpoint_mask(uint16_t ep)
 {
+    if (bridge_web && ep != CDC_EP && ep != (0x80 | CDC_EP)) return 0;
     if (ep >= COMMAND_EP && ep <= CDC_EP) return 1u << ep;
     if (ep >= (0x80 | COMMAND_EP) && ep <= (0x80 | CDC_NOTIFY_EP))
         return 1u << ((ep & 15u) + 4u);
@@ -210,15 +232,19 @@ static void setup(const uint8_t *s)
         const uint8_t *data = 0;
         unsigned n = 0;
         if (value == 0x0100 && index == 0) {
-            data = device_desc; n = sizeof(device_desc);
+            data = bridge_web ? web_device_desc : device_desc; n = sizeof(device_desc);
         } else if (value == 0x0200 && index == 0) {
-            data = config_desc; n = sizeof(config_desc);
+            data = bridge_web ? web_config_desc : config_desc;
+            n = bridge_web ? sizeof(web_config_desc) : sizeof(config_desc);
         } else if ((value >> 8) == 3) {
             unsigned id = value & 255;
             if (id == 0) { data = language_desc; n = sizeof(language_desc); }
+            else if (bridge_web && id == 0xee) { data = ms_string; n = sizeof(ms_string); }
             else if (id < sizeof(strings) / sizeof(strings[0]) && index == 0x0409) {
                 n = 2;
                 const char *p = strings[id];
+                if (bridge_web && id == 2) p = "ePass Web Bridge";
+                if (bridge_web && id == 3) p = web_serial;
                 while (*p && n + 2 <= sizeof(reply)) {
                     reply[n++] = (uint8_t)*p++;
                     reply[n++] = 0;
@@ -238,7 +264,7 @@ static void setup(const uint8_t *s)
         bridge_reset();
         debug_reset();
         esp_control(0);
-        if (configuration) {
+        if (!bridge_web && configuration) {
             static const uint8_t serial_state[] = {0xa1, 0x20, 0, 0, CDC_INTERFACE, 0, 2, 0, 3, 0};
             R8(INDEX) = CDC_NOTIFY_EP;
             fifo_write(CDC_NOTIFY_EP, serial_state, sizeof(serial_state));
@@ -253,7 +279,7 @@ static void setup(const uint8_t *s)
     } else if (request == 0 && !value && length == 2) {
         unsigned mask = endpoint_mask(index);
         if ((type == 0x80 && !index) ||
-            (type == 0x81 && configuration && index < 3) ||
+            (type == 0x81 && configuration && index < (bridge_web ? 1 : 3)) ||
             (type == 0x82 && ((!index || index == 0x80) || (configuration && mask)))) {
             reply[0] = (type == 0x82 && (halted & mask)) ? 1 : 0;
             reply[1] = 0;
@@ -280,26 +306,43 @@ static void setup(const uint8_t *s)
             status();
             return;
         }
-    } else if (type == 0x81 && request == 10 && !value && index < 3 && length == 1 && configuration) {
+    } else if (type == 0x81 && request == 10 && !value && index < (bridge_web ? 1 : 3) && length == 1 && configuration) {
         reply[0] = 0;
         control_send(reply, 1, length);
         return;
-    } else if (type == 1 && request == 11 && !value && index < 3 && !length && configuration) {
+    } else if (type == 1 && request == 11 && !value && index < (bridge_web ? 1 : 3) && !length && configuration) {
         status();
         return;
-#ifdef EPASS_RESCUE_DISPLAY
     } else if (type == 0x40 && request == 0x52 && value == 0x4645 &&
                index == 0x4c && !length && configuration) {
         status();
-        ep0_state = RESCUE_RESET_IN;
+        ep0_state = REBOOT_IN;
         return;
-#endif
     } else if (type == 0x40 && request == 0x53 && value == 0x4550 &&
-               (index == 1 || index == 2) && !length && configuration) {
+               index >= 1 && index <= 3 && !length && configuration) {
         status();
-        ep0_state = index == 1 ? FINISH_FRAME_IN : FINISH_RESET_IN;
+        ep0_state = index == 3 ? ESP_DOWNLOAD_IN :
+                    index == 2 ? FINISH_RESET_IN : FINISH_FRAME_IN;
         return;
-    } else if (configuration && index == CDC_INTERFACE) {
+    } else if (bridge_web && type == 0xc0 && request == 0x51 && !value && index == 4) {
+        control_send(ms_compat, sizeof(ms_compat), length);
+        return;
+    } else if (bridge_web && type == 0x40 && request == 0x54 && value == 0x4550 &&
+               index <= 1 && !length && configuration) {
+        if (!uart_set_line(index ? 500000 : 115200, 0, 0, 8)) {
+            stall();
+            return;
+        }
+        bridge_reset();
+        /* An in-band baud change must preserve the host's USB DATA toggles. */
+        R8(INDEX) = CDC_EP;
+        R16(TXCSR) = TX_MODE | TX_FLUSH;
+        R16(TXCSR) = TX_MODE | TX_FLUSH;
+        bulk_states[CDC_EP].tx_zlp = false;
+        R8(INDEX) = 0;
+        status();
+        return;
+    } else if (!bridge_web && configuration && index == CDC_INTERFACE) {
         if (type == 0xa1 && request == 0x21 && !value && length == 7) {
             control_send(line_coding, 7, length);
             return;
@@ -331,16 +374,20 @@ static void control_poll(bool interrupted)
         ep0_state = IDLE;
         csr = R16(CSR0);
     }
-#ifdef EPASS_RESCUE_DISPLAY
-    if (ep0_state == RESCUE_RESET_IN && interrupted &&
+    if (ep0_state == REBOOT_IN && interrupted &&
         !(csr & (EP0_RX_READY | EP0_TX_READY | EP0_DATA_END))) {
         ep0_state = IDLE;
         R8(POWER) = 0;
         delay_us(100000);
-        rescue_reset();
+        bridge_reboot();
         return;
     }
-#endif
+    if (ep0_state == ESP_DOWNLOAD_IN &&
+        interrupted && !(csr & (EP0_RX_READY | EP0_TX_READY | EP0_DATA_END))) {
+        ep0_state = IDLE;
+        bridge_esp_download();
+        return;
+    }
     if ((ep0_state == FINISH_FRAME_IN || ep0_state == FINISH_RESET_IN) &&
         interrupted && !(csr & (EP0_RX_READY | EP0_TX_READY | EP0_DATA_END))) {
         bool reset_esp = ep0_state == FINISH_RESET_IN;
@@ -382,6 +429,11 @@ static void control_poll(bool interrupted)
 
 void usb_init(void)
 {
+    for (unsigned i = 0; bridge_web && i < 4; ++i) {
+        uint32_t word = *(volatile uint32_t *)(uintptr_t)(0x03006200u + 4 * i);
+        for (unsigned j = 0; j < 8; ++j)
+            web_serial[3 + 8 * i + j] = "0123456789abcdef"[(word >> (28 - 4 * j)) & 15u];
+    }
     C32(0xa8c) |= 1u << 8;
     C32(0xa8c) &= ~(1u << 24);
     C32(0xa70) &= ~(1u << 30);
@@ -428,6 +480,7 @@ void usb_poll(void)
     control_poll((tx_events & 1) != 0);
     for (unsigned ep = COMMAND_EP; ep <= CDC_EP; ++ep) {
         if (configuration && bulk_states[ep].tx_zlp && !(halted & endpoint_mask(0x80 | ep))) {
+            if (bridge_web && !bridge_rx_idle()) continue;
             R8(INDEX) = ep;
             if (!(R16(TXCSR) & TX_READY)) {
                 R16(TXCSR) = TX_MODE | TX_READY;

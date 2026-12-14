@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
-case "${BRIDGE_BOARD:-n0.5}" in
-    n0.5) image=bridge-n0.5.bin ;;
-    *) printf '不支持的 BRIDGE_BOARD：%s\n' "$BRIDGE_BOARD" >&2; exit 1 ;;
+case "${BRIDGE_PLATFORM:-srgncity}" in
+    srgncity) image=bridge-srgncity.bin ;;
+    *) printf '不支持的 BRIDGE_PLATFORM：%s\n' "$BRIDGE_PLATFORM" >&2; exit 1 ;;
 esac
 make "$image" "$@"
 command -v xfel >/dev/null

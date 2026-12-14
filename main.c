@@ -2,6 +2,8 @@
 #include "usb.h"
 #include "debug.h"
 
+void maintenance_display(void);
+
 #ifndef BRIDGE_TEST
 static inline uintptr_t mmio(uintptr_t address)
 {
@@ -18,14 +20,23 @@ extern uint64_t test_ticks;
 #define PIO 0x02000000u
 #define UART 0x02500c00u
 #define BANK(p) (PIO + (p) * 0x30u)
-#define RX_CAP 4096u
+#define RX_CAP 8192u
+bool bridge_web;
+static uint64_t last_rx;
 
 volatile struct {
     uint32_t uart_overrun, uart_parity, uart_framing, uart_break;
     uint32_t rx_dropped, uart_rx, uart_tx;
 } bridge_stats;
 
-static uint8_t rx[RX_CAP], tx[64];
+#ifdef BRIDGE_TEST
+static uint8_t rx[RX_CAP];
+#else
+/* These bytes are dead after maintenance_display returns, even on DDR failure. */
+extern uint8_t bridge_rx_buffer[RX_CAP];
+#define rx bridge_rx_buffer
+#endif
+static uint8_t tx[64];
 static unsigned rx_head, rx_tail, tx_pos, tx_len;
 static bool en_low, en_release_pending;
 static bool finish_frame_pending;
@@ -49,8 +60,7 @@ void delay_us(uint32_t us)
         ;
 }
 
-#ifdef EPASS_RESCUE_DISPLAY
-void rescue_reset(void)
+void bridge_reboot(void)
 {
     const uintptr_t wdt = 0x020500a0;
     const uint32_t key = 0x16aa0000;
@@ -59,7 +69,6 @@ void rescue_reset(void)
     for (;;)
         ;
 }
-#endif
 
 static void pin_function(unsigned bank, unsigned pin, unsigned function)
 {
@@ -68,14 +77,12 @@ static void pin_function(unsigned bank, unsigned pin, unsigned function)
     REG32(address) = (REG32(address) & ~(15u << shift)) | function << shift;
 }
 
-#ifdef EPASS_RESCUE_DISPLAY
-static void signal_rescue_ready(void)
+static void signal_bridge_ready(void)
 {
     const unsigned bank = 6, pin = 11;
     REG32(BANK(bank) + 0x10) &= ~(1u << pin);
     pin_function(bank, pin, 1);
 }
-#endif
 
 static void pull_low(unsigned pin, bool low)
 {
@@ -118,6 +125,15 @@ void bridge_reset(void)
 {
     rx_head = rx_tail = tx_pos = tx_len = 0;
     REG32(UART + 8) = 7;
+}
+
+void bridge_esp_download(void)
+{
+    bridge_reset();
+    esp_control(2);
+    pull_low(ESP_BOOT_PIN, true);
+    en_release_at = ticks() + 120000u * 24u;
+    en_release_pending = true;
 }
 
 void bridge_finish(bool reset_esp)
@@ -195,6 +211,7 @@ void bridge_receive(void)
         if (!(status & 1u)) break;
         uint8_t byte = REG32(UART);
         unsigned next = (rx_head + 1u) & (RX_CAP - 1u);
+        if (bridge_web) last_rx = ticks();
         ++bridge_stats.uart_rx;
         if (next == rx_tail) ++bridge_stats.rx_dropped;
         else { rx[rx_head] = byte; rx_head = next; }
@@ -223,13 +240,31 @@ static void bridge_transmit(void)
     }
 }
 
-int main(void)
+/* A short packet ends a browser read. Batch consecutive UART bytes into full packets. */
+bool bridge_rx_idle(void)
 {
+    return rx_head == rx_tail && ticks() - last_rx > 12000u;
+}
+
+static void prepare_next_boot(void)
+{
+    static const uint8_t next[] = "\x02" "EPASS-DFU-NEXT" "\x03";
+    for (unsigned i = 0; i < sizeof(next) - 1; ++i) {
+        while (!(REG32(UART + 0x7c) & 2u)) {}
+        REG32(UART) = next[i];
+    }
+}
+
+void bridge_main(unsigned mode)
+{
+    bool rescue = mode & 1;
+    bridge_web = (mode & 0x20) != 0;
+    if (!rescue)
+        maintenance_display();
     platform_init();
+    if (bridge_web && !rescue) prepare_next_boot();
     usb_init();
-#ifdef EPASS_RESCUE_DISPLAY
-    signal_rescue_ready();
-#endif
+    signal_bridge_ready();
     for (;;) {
         bridge_receive();
         usb_poll();
@@ -237,8 +272,9 @@ int main(void)
         bridge_transmit();
         if (rx_head != rx_tail) {
             unsigned available = rx_head > rx_tail ? rx_head - rx_tail : RX_CAP - rx_tail;
+            if (bridge_web && available < 64 && ticks() - last_rx < 12000u) continue;
             rx_tail = (rx_tail + usb_write(rx + rx_tail, available)) & (RX_CAP - 1u);
         }
-        debug_poll();
+        if (!bridge_web) debug_poll();
     }
 }

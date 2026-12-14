@@ -1,16 +1,54 @@
 .section .text.entry,"ax"
 .globl _start
+.globl _start_rescue
+.globl _start_dfu
+.globl _start_web
+    .option push
+    .option norvc
 _start:
+    j fel_entry
+_start_rescue:
+    j rescue_entry
+_start_dfu:
+    j dfu_entry
+    .ascii "EPBRG001"
+_start_web:
+    j web_entry
+    .ascii "WEB1"
+web_entry:
+    li a0, 0x20
+    j bridge_entry
+rescue_entry:
+    li a0, 1
+    j bridge_entry
+fel_entry:
+    li a0, 0
+    .option pop
+bridge_entry:
     csrci mstatus, 8
     csrw mie, zero
+    csrw 0x7c1, zero
+    la t0, trap
+    csrw mtvec, t0
+    j common_entry
+dfu_entry:
+    /* U-Boot hands off in S-mode with DDR and the panel already active. */
+    csrci sstatus, 2
+    csrw sie, zero
+    la t0, trap
+    csrw stvec, t0
+    /* mstm_clear only clears the magic. Bit 5 selects the USB interface. */
+    lui a0, 0x40100
+    lbu a0, 9(a0)
+    andi a0, a0, 0x20
+    ori a0, a0, 1
+common_entry:
     fence.i
     .option push
     .option norelax
     la gp, __global_pointer$
     .option pop
     la sp, __stack_top
-    la t0, trap
-    csrw mtvec, t0
     la t0, __bss_start
     la t1, __bss_end
 1:
@@ -19,7 +57,7 @@ _start:
     addi t0, t0, 8
     j 1b
 2:
-    call main
+    call bridge_main
 .balign 4
 trap:
     j trap

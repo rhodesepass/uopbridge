@@ -3,10 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 #define BRIDGE_TEST
-#define EPASS_RESCUE_DISPLAY
-#define main firmware_main
 #include "main.c"
-#undef main
 
 uint64_t test_ticks;
 static uint32_t pio[0x400 / 4], ccu[0x1000 / 4], uart[0x400 / 4];
@@ -20,6 +17,7 @@ uint32_t *test_register(uintptr_t address)
     return &uart[(address - UART) / 4];
 }
 
+void maintenance_display(void) {}
 void usb_init(void) {}
 void usb_poll(void) {}
 void debug_reset(void) {}
@@ -50,7 +48,7 @@ int main(void)
     assert(REG32(UART) == 13 && REG32(UART + 0x0c) == 3);
     REG32(BANK(6) + 0x10) = (1u << 11) | (1u << 8);
     assert(function(6, 11) == 0);
-    signal_rescue_ready();
+    signal_bridge_ready();
     assert(function(6, 11) == 1);
     assert(REG32(BANK(6) + 0x10) == (1u << 8));
     assert(function(6, 8) == 5 && function(6, 9) == 5);
@@ -109,6 +107,18 @@ int main(void)
     test_ticks = en_release_at - 1;
     esp_poll();
     assert_esp_outputs(true, false);
+    esp_poll();
+    assert_esp_outputs(false, false);
+    bridge_esp_download();
+    assert_esp_outputs(true, true);
+    test_ticks = en_release_at - 1;
+    esp_poll();
+    assert_esp_outputs(true, true);
+    ++test_ticks;
+    esp_poll();
+    assert_esp_outputs(false, true);
+    bridge_finish(true);
+    test_ticks = en_release_at;
     esp_poll();
     assert_esp_outputs(false, false);
     puts("platform: pinmux, line coding, reset timing and queues passed");

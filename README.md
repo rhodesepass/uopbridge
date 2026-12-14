@@ -1,6 +1,6 @@
 # D1s USB Composite：ESP32-C3 CDC + CH32V006 SWIO
 
-独立 RV64 裸机固件，从 D1s SRAM `0x20000` 执行，通过 USB OTG 枚举复合设备：CDC ACM 双向桥接 UART3，独立 vendor bulk 接口桥接板载 CH32V006 单线调试口。无需 DDR、SPL、OpenSBI、Linux，不写 D1s 的 NAND。
+独立 RV64 裸机固件，通过 USB OTG 枚举复合设备。CDC ACM 双向桥接 UART3，独立 vendor bulk 接口桥接板载 CH32V006 单线调试口。FEL 从 D1s SRAM `0x20000` 启动，尝试初始化 DDR 和 BOE 屏并显示齿轮救援画面，原因显示为 `USB FEL injection`，省略 BMC、BLE 和配对提示。DDR 训练超时、容量不足或屏幕初始化失败时，桥继续从 SRAM 枚举。齿轮救援首级也使用同一份 `bridge-srgncity.bin`。
 
 接线：
 
@@ -16,10 +16,18 @@ PE12/PE13 均为 GPIO 输出，经板上反相级连接 ESP：D1s 输出高电�
 
 PG13/PG6 假定直接连接、有效电平不反相。SWIO 发送阶段推挽驱动，读取时切换输入高阻，需要目标侧上拉提供及时上升沿；本实现关闭 D1 内部弱上拉，不使用强拉高毛刺。固件启动、USB 复位及调试断开时释放这两根线，不主动复位 CH32。RST 不驱动高电平，无目标电源控制。
 
+## 单一桥镜像
+
+Web 管理器和 CLI 使用同一份 `bridge-srgncity.bin`。偏移 0 的 FEL 入口和偏移 4 的齿轮救援入口仍使用 CDC + SWIO。Web 从 FEL 直接加载时使用偏移 20 的入口，偏移 24 的 `WEB1` 标识用于验证入口版本。DFU 交接仍进入偏移 8，S 模式从 Mostima 的标志位 5 选择 WebUSB。CLI 保持该位为零。
+
+WebUSB 模式只枚举一个 vendor 接口，子类 0x45、协议 0x50，使用 EP3 的两个 bulk 端点，序列号取 D1s SID，与 APP 和 DFU 相同。除了原有 0x53 控制请求，0x54、value 0x4550、index 0 或 1 用于选择 115200 或 500000 波特率。只清空 UART 与 IN 端点积压的数据，保留 USB 数据切换位。
+
+启动显示初始化完成后，串口接收环形缓冲区复用 DDR 训练、屏幕初始化和齿轮绘制占用的空间。上述函数在进入桥主循环后不能再次调用。链接脚本对 8 KiB 接收区和 4 KiB 栈分别检查大小。
+
 ## 编译和启动
 
-R0.5 通过 PE12 控制 ESP EN、PE13 控制 ESP BOOT，CH32 复位接 PG6。
-在 D1s 进入 FEL 后执行 `BRIDGE_BOARD=n0.5 bash boot.sh`。
+srgncity 通过 PE12 控制 ESP EN、PE13 控制 ESP BOOT，CH32 复位接 PG6。
+在 D1s 进入 FEL 后执行 `BRIDGE_PLATFORM=srgncity bash boot.sh`。
 
 ```sh
 cd uopbridge
@@ -35,16 +43,16 @@ make CROSS_COMPILE=/path/to/riscv64-unknown-elf-
 bash boot.sh CROSS_COMPILE=/path/to/riscv64-unknown-elf-
 ```
 
-`make recovery` 编译 R0.5 的有屏救援镜像 `build-recovery/d1s-recovery-spl.bin`。
-它包含 DDR2 初始化、BOE 屏点亮、1bpp 齿轮和 DDR 版 uopbridge。Buildroot 根目录运行
+`make recovery` 编译 srgncity 的有屏救援镜像 `build-recovery/d1s-recovery-spl.bin`。
+救援画面从 bootinfo 的 `model` 读取型号，FEL 直启时显示 `ArkEPassNext`。救援首级包含 DDR2 初始化、BOE 屏点亮、偏移 `0x78..0x380` 的 `BI01` 启动/救援信息槽位和齿轮画面。它将 `bridge-srgncity.bin` 复制到 DDR `0x41000000`，从镜像偏移 4 进入。FEL 从镜像偏移 0 进入。DFU 的 S 模式入口位于偏移 8。镜像偏移 12 存放 `EPBRG001` 标识。主机在 FEL 时将同一镜像放到 `0x40110000`，维护 U-Boot 退出 DFU 后检查摘要、停止其看门狗并转交执行。该入口复用 DDR 和显示状态，避免重做内存训练，也不访问 M 模式 CSR。所有入口均在 USB 初始化后拉低 PG11 通知 BMC，使长按电源键 2 秒可关机。CLI 模式提供 USB 请求，包括 `0x52`（复位 D1s，进入由 BMC 预置的 FEL）及 `0x53`（结束维护或复位 BMC）。Buildroot 根目录运行
 `make uopbridge` 会将 FEL 串口桥和救援镜像安装到 `output/images/uopbridge/`。
-BMC 固件包依赖它。直接构建时指定 `RECOVERY_OUT=<目录>` 可以选择救援产物位置。
+BMC 固件包依赖它。直接构建时可用 `RECOVERY_OUT=<目录>` 和 `BRIDGE_OUT=<目录>` 分别指定救援首级和桥的构建目录。
 
 手动加载等效命令：
 
 ```sh
 xfel version
-xfel write 0x20000 bridge-n0.5.bin
+xfel write 0x20000 bridge-srgncity.bin
 xfel exec 0x20000
 ```
 
@@ -80,13 +88,15 @@ USB 使用 full-speed、64 字节 bulk 包。主机至 UART 路径通过 USB NAK
 ```sh
 cd buildroot-next
 make host-wch-riscv-toolchain uopbridge
-python3 flasher/flash.py --no-system --wch
+epntool flash --factory --dry-run
 ```
 
 OpenOCD 的 `program` 流程先擦除 CH32 的 62 KiB 主 Flash。桥在识别芯片并检查保护
 状态后操作主 Flash，通过现有 SWIO 写入和逐页回验。主机按 1 KiB 分组上传，桥每组
 确认一次。WCH loader 数据只参与协议握手，实际写入由桥自身的 SWIO 后端完成。
-脚本只在整份镜像逐字节回读一致后复位，并检查调试模块报告目标已运行。
+`epntool flash --factory` 回读整个 CH32 主 Flash，确认镜像和擦空的尾部后复位，
+并检查调试模块报告目标已运行。出厂重置还通过 USB vendor 请求
+`0x53 / 0x4550 / 3` 控制 ESP EN 和 BOOT 进入 ROM 下载模式。
 
 MRS 的烧录库通过同一 USB 接口选择单线 SDI、获取芯片信息，再用自己的命令
 擦除、写入和校验。项目可选 CH32V006F8U 和 WCH-LinkE。桥使用板上的单线
@@ -101,10 +111,11 @@ SWIO 使用 24 MHz 时间基准。发送 1、0 的附加低电平延时分别为
 ## 验证边界
 
 链接器检查 32 KiB SRAM 容量并保留至少 4 KiB 栈。
+执行 `make test-relocation` 可检查桥链接到 SRAM 和 DDR 时的裸二进制是否逐字节一致。
 
 硬件寄存器依据工作区内 Linux 7.1.6 的 D1 pinctrl/CCU 驱动及 U-Boot 2026.07 的 sunxi MUSB/PHY 实现核对。
 
-执行 `make test` 可运行四组 mock 测试，覆盖引脚复用、串口参数、复位时序、USB
-描述符与独立背压、WCH 烧录命令和失败处理，以及 SWIO 位序、换向和超时。
+执行 `make test` 可运行五组 mock 测试，覆盖引脚复用、串口参数、复位时序、USB
+描述符与独立背压、WCH 烧录命令和失败处理、SWIO 位序/换向/超时，以及 `test_gear` 的 `BI01` 解析与纯英文齿轮救援画面渲染。
 
 SWIO 协议参考和许可见 [共用板级代码许可](../srgnboot/boot-common/THIRD_PARTY.md)。

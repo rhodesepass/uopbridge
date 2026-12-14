@@ -21,14 +21,16 @@ static uint8_t *regptr(unsigned offset)
 #define R16(o) (*(uint16_t *)regptr(o))
 #define R32(o) (*(uint32_t *)regptr(o))
 #define C32(o) (ccu.word[(o) / 4])
-#define EPASS_RESCUE_DISPLAY
 #include "usb.c"
+
+bool bridge_web;
+bool bridge_rx_idle(void) { return true; }
 
 static uint16_t modem_lines;
 static unsigned line_calls;
 static unsigned bridge_resets, debug_resets;
-static unsigned rescue_resets;
-static unsigned finish_frames, finish_resets;
+static unsigned reboots;
+static unsigned finish_frames, finish_resets, esp_downloads;
 
 void delay_us(uint32_t us) { (void)us; }
 bool uart_set_line(uint32_t baud, uint8_t stop, uint8_t parity, uint8_t bits)
@@ -40,8 +42,9 @@ bool uart_set_line(uint32_t baud, uint8_t stop, uint8_t parity, uint8_t bits)
 void esp_control(uint16_t bits) { modem_lines = bits; }
 void bridge_reset(void) { ++bridge_resets; }
 void debug_reset(void) { ++debug_resets; }
-void rescue_reset(void) { ++rescue_resets; }
+void bridge_reboot(void) { ++reboots; }
 void bridge_finish(bool reset) { if (reset) ++finish_resets; else ++finish_frames; }
+void bridge_esp_download(void) { ++esp_downloads; }
 
 static void request(uint8_t type, uint8_t code, uint16_t value, uint16_t index, uint16_t length)
 {
@@ -143,17 +146,17 @@ int main(void)
     request(0x40, 0x52, 0x4645, 0x4c, 1);
     assert(R16(CSR0) & EP0_SEND_STALL);
     request(0x40, 0x52, 0x4645, 0x4c, 0);
-    assert(ep0_state == RESCUE_RESET_IN);
+    assert(ep0_state == REBOOT_IN);
     control_event(EP0_SETUP_END, true);
-    assert(rescue_resets == 0 && ep0_state == IDLE);
+    assert(reboots == 0 && ep0_state == IDLE);
     request(0x40, 0x52, 0x4645, 0x4c, 0);
     control_event(EP0_DATA_END, true);
     control_event(0, false);
-    assert(rescue_resets == 0 && R8(POWER) == 0x40);
+    assert(reboots == 0 && R8(POWER) == 0x40);
     control_event(0, true);
-    assert(rescue_resets == 1 && R8(POWER) == 0);
+    assert(reboots == 1 && R8(POWER) == 0);
     R8(POWER) = 0x40;
-    request(0x40, 0x53, 0x4550, 3, 0);
+    request(0x40, 0x53, 0x4550, 4, 0);
     assert(R16(CSR0) & EP0_SEND_STALL);
     request(0x40, 0x53, 0x4550, 1, 0);
     assert(ep0_state == FINISH_FRAME_IN);
@@ -165,6 +168,10 @@ int main(void)
     request(0x40, 0x53, 0x4550, 2, 0);
     control_event(0, true);
     assert(finish_resets == 1 && R8(POWER) == 0x40);
+    request(0x40, 0x53, 0x4550, 3, 0);
+    assert(ep0_state == ESP_DOWNLOAD_IN && !esp_downloads);
+    control_event(0, true);
+    assert(esp_downloads == 1 && ep0_state == IDLE);
     request(0x81, 10, 0, 2, 1);
     assert(reply[0] == 0 && !(R16(CSR0) & EP0_SEND_STALL));
     request(1, 11, 0, 2, 0);
@@ -296,6 +303,23 @@ int main(void)
     usb_poll();
     assert(configuration == 0 && ep0_state == IDLE && R8(FADDR) == 0 && modem_lines == 0);
     assert(bridge_resets == 5 && debug_resets == 5);
+    request(0x40, 0x54, 0x4550, 1, 0);
+    assert(R16(CSR0) & EP0_SEND_STALL);
+    bridge_web = true;
+    assert(sizeof(web_config_desc) == 32 && le16(web_config_desc + 2) == 32);
+    assert(web_config_desc[4] == 1 && web_config_desc[14] == 0xff);
+    assert(web_config_desc[15] == 0x45 && web_config_desc[16] == 0x50);
+    assert(web_config_desc[20] == 0x83 && web_config_desc[27] == 3);
+    request(0x80, 6, 0x0200, 0, 255);
+    assert(control_data == web_config_desc + sizeof(web_config_desc));
+    request(0xc0, 0x51, 0, 4, 40);
+    assert(control_data == ms_compat + sizeof(ms_compat));
+    request(0, 9, 1, 0, 0);
+    request(0x21, 0x22, 3, 1, 0);
+    assert((R16(CSR0) & EP0_SEND_STALL) && !modem_lines);
+    unsigned calls = line_calls;
+    request(0x40, 0x54, 0x4550, 1, 0);
+    assert(line_calls == calls + 1);
     puts("USB control state, descriptors, reset and bulk backpressure: PASS");
     return 0;
 }
