@@ -67,9 +67,10 @@ enum { COMMAND_EP = 1, FLASH_EP = 2, CDC_EP = 3, CDC_NOTIFY_EP = 4 };
 enum { CDC_INTERFACE = 1 };
 
 extern bool bridge_web;
+/* Windows skips the OS string for bcdUSB 1.10 and caches the result per revision. */
 static const uint8_t web_device_desc[] = {
-    18, 1, 0x10, 0x01, 0, 0, 0, 64,
-    0x86, 0x1a, 0x10, 0x80, 0x19, 0x02, 1, 2, 3, 1
+    18, 1, 0x00, 0x02, 0, 0, 0, 64,
+    0x86, 0x1a, 0x10, 0x80, 0x20, 0x02, 1, 2, 3, 1
 };
 static const uint8_t web_config_desc[] = {
     9, 2, 32, 0, 1, 1, 0, 0x80, 50,
@@ -77,13 +78,31 @@ static const uint8_t web_config_desc[] = {
     7, 5, 0x80 | CDC_EP, 2, 64, 0, 0,
     7, 5, CDC_EP, 2, 64, 0, 0,
 };
+enum { MS_VENDOR_CODE = 0x51 };
 static const uint8_t ms_string[] = {
-    18, 3, 'M', 0, 'S', 0, 'F', 0, 'T', 0, '1', 0, '0', 0, '0', 0, 0x51, 0
+    18, 3, 'M', 0, 'S', 0, 'F', 0, 'T', 0, '1', 0, '0', 0, '0', 0, MS_VENDOR_CODE, 0
 };
 static const uint8_t ms_compat[40] = {
     40, 0, 0, 0, 0, 1, 4, 0, 1, 0, 0, 0, 0, 0, 0, 0,
     0, 1, 'W', 'I', 'N', 'U', 'S', 'B'
 };
+struct __attribute__((packed)) ms_properties_desc {
+    uint32_t length;
+    uint16_t version, index, count;
+    uint32_t section_size, type;
+    uint16_t name_size, name[21];
+    uint32_t data_size;
+    uint16_t guids[40];
+};
+static const struct ms_properties_desc ms_properties = {
+    .length = sizeof(ms_properties), .version = 0x0100, .index = 5, .count = 1,
+    .section_size = sizeof(ms_properties) - 10, .type = 7,
+    .name_size = sizeof(ms_properties.name), .name = u"DeviceInterfaceGUIDs",
+    /* REG_MULTI_SZ needs both the string terminator and the end of the list. */
+    .data_size = sizeof(ms_properties.guids),
+    .guids = u"{AA7939FB-DF55-4C43-9CCC-AC1837B1A9FD}\0",
+};
+_Static_assert(sizeof(ms_properties) == 146, "MS OS 1.0 extended properties layout");
 static char web_serial[36] = "EP-";
 extern bool bridge_rx_idle(void);
 
@@ -324,8 +343,12 @@ static void setup(const uint8_t *s)
         ep0_state = index == 3 ? ESP_DOWNLOAD_IN :
                     index == 2 ? FINISH_RESET_IN : FINISH_FRAME_IN;
         return;
-    } else if (bridge_web && type == 0xc0 && request == 0x51 && !value && index == 4) {
+    } else if (bridge_web && type == 0xc0 && request == MS_VENDOR_CODE && !value && index == 4) {
         control_send(ms_compat, sizeof(ms_compat), length);
+        return;
+    } else if (bridge_web && (type == 0xc1 || type == 0xc0) &&
+               request == MS_VENDOR_CODE && !value && index == 5) {
+        control_send((const uint8_t *)&ms_properties, sizeof(ms_properties), length);
         return;
     } else if (bridge_web && type == 0x40 && request == 0x54 && value == 0x4550 &&
                index <= 1 && !length && configuration) {
