@@ -28,6 +28,8 @@ bool bridge_rx_idle(void) { return true; }
 
 static uint16_t modem_lines;
 static unsigned line_calls;
+static uint32_t line_baud;
+static bool line_ok;
 static unsigned bridge_resets, debug_resets;
 static unsigned reboots;
 static unsigned finish_frames, finish_resets, esp_downloads;
@@ -35,9 +37,10 @@ static unsigned finish_frames, finish_resets, esp_downloads;
 void delay_us(uint32_t us) { (void)us; }
 bool uart_set_line(uint32_t baud, uint8_t stop, uint8_t parity, uint8_t bits)
 {
-    (void)baud; (void)stop; (void)parity; (void)bits;
+    line_baud = baud;
+    (void)stop; (void)parity; (void)bits;
     ++line_calls;
-    return false;
+    return line_ok;
 }
 void esp_control(uint16_t bits) { modem_lines = bits; }
 void bridge_reset(void) { ++bridge_resets; }
@@ -367,6 +370,17 @@ int main(void)
     unsigned calls = line_calls;
     request(0x40, 0x54, 0x4550, 1, 0);
     assert(line_calls == calls + 1);
+    assert(line_baud == 500000 && (R16(CSR0) & EP0_SEND_STALL));
+    unsigned downloads = esp_downloads;
+    request(0x40, 0x53, 0x4550, 3, 0);
+    assert(ep0_state == ESP_DOWNLOAD_IN && esp_downloads == downloads);
+    control_event(0, true);
+    assert(esp_downloads == downloads + 1);
+    line_ok = true;
+    unsigned resets = bridge_resets;
+    request(0x40, 0x54, 0x4550, 0, 0);
+    assert(ep0_state == STATUS_IN && line_baud == 115200);
+    assert(bridge_resets == resets + 1 && esp_downloads == downloads + 1);
     puts("USB control state, descriptors, reset and bulk backpressure: PASS");
     return 0;
 }

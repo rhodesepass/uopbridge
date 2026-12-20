@@ -37,10 +37,46 @@ static void assert_esp_outputs(bool en_gpio_high, bool boot_gpio_high)
     assert(!!(REG32(BANK(4) + 0x10) & (1u << ESP_BOOT_PIN)) == boot_gpio_high);
 }
 
+static void test_web_uart(void)
+{
+    bridge_web = true;
+    REG32(UART + 0x7c) = 7;
+    REG32(UART + 0x14) = 0x60;
+    REG32(CCU + 0x90c) = 1u << 17;
+    assert(platform_init());
+    assert(REG32(UART) == 13 && REG32(UART + 0x0c) == 3);
+    assert(function(6, 9) == 5 && function(6, 8) == 5);
+    assert(REG32(CCU + 0x90c) == ((1u << 17) | (1u << 19) | (1u << 3)));
+    uint64_t before = test_ticks;
+    tx_pos = 0;
+    tx_len = 1;
+    assert(!uart_set_line(115200, 0, 0, 8));
+    tx_len = 0;
+    REG32(UART + 0x14) = 0x20;
+    assert(!uart_set_line(115200, 0, 0, 8));
+    REG32(UART + 0x14) = 0x60;
+    REG32(UART + 0x80) = 1;
+    assert(!uart_set_line(115200, 0, 0, 8));
+    REG32(UART + 0x80) = 0;
+    assert(!uart_set_line(500000, 0, 0, 8));
+    assert(!uart_set_line(115200, 0, 1, 8));
+    assert(test_ticks == before);
+    REG32(UART) = 0;
+    assert(uart_set_line(115200, 0, 0, 8));
+    assert(test_ticks > before && REG32(UART) == 13 && REG32(UART + 0x0c) == 3);
+    assert(function(6, 9) == 5 && function(6, 8) == 5);
+    assert_esp_outputs(false, false);
+    REG32(UART + 0x7c) = 6;
+    before = test_ticks;
+    assert(uart_set_line(500000, 0, 0, 8) && REG32(UART) == 3);
+    assert(uart_set_line(115200, 0, 0, 8) && REG32(UART) == 13);
+    assert(test_ticks == before);
+}
+
 int main(void)
 {
     REG32(UART + 0x14) = 0x60;
-    platform_init();
+    assert(platform_init());
     assert(function(6, 8) == 5 && function(6, 9) == 5);
     assert_esp_outputs(false, false);
     assert(((REG32(BANK(6) + 0x24) >> 18) & 3) == 1);
@@ -121,5 +157,6 @@ int main(void)
     test_ticks = en_release_at;
     esp_poll();
     assert_esp_outputs(false, false);
-    puts("platform: pinmux, line coding, reset timing and queues passed");
+    test_web_uart();
+    puts("platform: pinmux, Web UART recovery, line coding, reset timing and queues passed");
 }

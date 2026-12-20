@@ -149,6 +149,36 @@ void bridge_finish(bool reset_esp)
     }
 }
 
+static bool uart_program(uint32_t divisor, uint32_t lcr)
+{
+    /* A newly arriving byte can block DLAB after the idle check. Never write DLL into TX. */
+    REG32(UART + 0x0c) = lcr | 0x80u;
+    if (REG32(UART + 0x0c) != (lcr | 0x80u))
+        return false;
+    REG32(UART) = divisor & 255u;
+    REG32(UART + 4) = divisor >> 8;
+    bool valid = REG32(UART) == (divisor & 255u) && REG32(UART + 4) == (divisor >> 8);
+    REG32(UART + 0x0c) = lcr;
+    return valid && REG32(UART + 0x0c) == lcr;
+}
+
+static bool web_uart_start(void)
+{
+    /* C3 boot output can keep USR.BUSY asserted. Leave PG9 as an input until 115200 8N1 is valid. */
+    pin_function(6, 9, 0);
+    REG32(CCU + 0x90c) &= ~(1u << 19);
+    delay_us(1000);
+    REG32(CCU + 0x90c) |= 1u << 19;
+    delay_us(5);
+    bool ready = uart_program(13, 3);
+    REG32(UART + 4) = 0;
+    REG32(UART + 0x10) = 0;
+    REG32(UART + 8) = 7;
+    pin_function(6, 8, 5);
+    pin_function(6, 9, 5);
+    return ready;
+}
+
 bool uart_set_line(uint32_t baud, uint8_t stop, uint8_t parity, uint8_t bits)
 {
     if (!baud || baud > 1500000u || bits < 5 || bits > 8 || parity > 4 || stop > 2)
@@ -171,17 +201,15 @@ bool uart_set_line(uint32_t baud, uint8_t stop, uint8_t parity, uint8_t bits)
         if (parity == 2 || parity == 4) lcr |= 16u;
         if (parity >= 3) lcr |= 32u;
     }
-    /* Reprogram only at an idle boundary: DLAB aliases the data registers. */
-    if (tx_pos != tx_len || !(REG32(UART + 0x14) & 0x40u) || (REG32(UART + 0x7c) & 1u))
+    if (tx_pos != tx_len || !(REG32(UART + 0x14) & 0x40u))
         return false;
-    REG32(UART + 0x0c) = lcr | 0x80u;
-    REG32(UART) = divisor & 255u;
-    REG32(UART + 4) = divisor >> 8;
-    REG32(UART + 0x0c) = lcr;
-    return true;
+    if (!(REG32(UART + 0x7c) & 1u) && uart_program(divisor, lcr))
+        return true;
+    return bridge_web && baud == 115200 && lcr == 3 && !finish_frame_pending &&
+           !REG32(UART + 0x80) && web_uart_start();
 }
 
-static void platform_init(void)
+static bool platform_init(void)
 {
     debug_reset();
     REG32(BANK(4) + 0x24) &= ~((3u << 24) | (3u << 26));
@@ -189,15 +217,17 @@ static void platform_init(void)
     REG32(CCU + 0x524) = 0; /* HOSC avoids depending on FEL's PLL setup. */
     REG32(CCU + 0x90c) &= ~(1u << 19);
     REG32(CCU + 0x90c) |= 1u << 3;
+    REG32(BANK(6) + 0x24) = (REG32(BANK(6) + 0x24) & ~(3u << 18)) | (1u << 18);
+    if (bridge_web)
+        return web_uart_start();
     delay_us(10);
     REG32(CCU + 0x90c) |= 1u << 19;
     pin_function(6, 8, 5);
     pin_function(6, 9, 5);
-    REG32(BANK(6) + 0x24) = (REG32(BANK(6) + 0x24) & ~(3u << 18)) | (1u << 18);
     REG32(UART + 4) = 0;
     REG32(UART + 0x10) = 0;
     REG32(UART + 8) = 7;
-    (void)uart_set_line(115200, 0, 0, 8);
+    return uart_set_line(115200, 0, 0, 8);
 }
 
 void bridge_receive(void)
@@ -266,8 +296,8 @@ void bridge_main(unsigned mode)
     if (!bridge_web)
         __asm__ volatile("csrsi 0x7c1, 3\nfence.i" ::: "memory");
 #endif
-    platform_init();
-    if (bridge_web && !rescue) prepare_next_boot();
+    bool uart_ready = platform_init();
+    if (bridge_web && !rescue && uart_ready) prepare_next_boot();
     usb_init();
     signal_bridge_ready();
     for (;;) {
