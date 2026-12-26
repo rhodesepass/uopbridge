@@ -2,7 +2,7 @@
 #include "usb.h"
 #include "debug.h"
 
-void maintenance_display(void);
+void maintenance_display(bool bootinfo);
 
 #ifndef BRIDGE_TEST
 static inline uintptr_t mmio(uintptr_t address)
@@ -289,8 +289,8 @@ void bridge_main(unsigned mode)
 {
     bool rescue = mode & 1;
     bridge_web = (mode & 0x20) != 0;
-    if (!rescue)
-        maintenance_display();
+    if (!rescue || mode == 3)
+        maintenance_display(mode == 3);
 #ifndef BRIDGE_TEST
     /* Instruction fetch and frame data accesses affect the short SWIO pulses in DDR. */
     if (!bridge_web)

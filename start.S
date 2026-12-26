@@ -3,6 +3,7 @@
 .globl _start_rescue
 .globl _start_dfu
 .globl _start_web
+.globl _start_bootinfo
     .option push
     .option norvc
 _start:
@@ -15,6 +16,12 @@ _start_dfu:
 _start_web:
     j web_entry
     .ascii "WEB1"
+_start_bootinfo:
+    j bootinfo_entry
+    .ascii "RSC1"
+bootinfo_entry:
+    li a0, 3
+    j bridge_entry
 web_entry:
     li a0, 0x20
     j bridge_entry

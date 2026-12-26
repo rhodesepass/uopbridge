@@ -56,7 +56,7 @@ $(BRIDGE_PREFIX)display.o $(BRIDGE_PREFIX)dram.o $(BRIDGE_PREFIX)runtime.o: $(BR
 	$(CC) $(CPPFLAGS) $(filter-out -Wall -Wextra -Werror,$(BRIDGE_CFLAGS)) -DUOPBRIDGE_DDR_TIMEOUT -c $< -o $@
 $(BRIDGE_PREFIX)maintenance.o: recovery/recovery.h $(SRAM)/platform.h $(SRAM)/dram.h $(SRAM)/panel.h
 $(BRIDGE_PREFIX)gear.o: recovery/gear.c $(GEAR_HEADERS) Makefile | $(BRIDGE_DIR)
-	$(CC) $(CPPFLAGS) $(BRIDGE_CFLAGS) -DUOPBRIDGE_FEL_SCREEN -c $< -o $@
+	$(CC) $(CPPFLAGS) $(BRIDGE_CFLAGS) -c $< -o $@
 $(BRIDGE_PREFIX)icon.o: recovery/icon.S $(RECOVERY_DIR)/epass-recovery-icon.bin Makefile | $(BRIDGE_DIR)
 	$(CC) $(BRIDGE_CFLAGS) -Wa,-I,$(RECOVERY_DIR) -c $< -o $@
 $(BRIDGE_PREFIX)%.o: %.c platform.h usb.h debug.h $(CH32_HEADERS) Makefile | $(BRIDGE_DIR)

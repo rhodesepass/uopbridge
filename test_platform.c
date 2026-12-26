@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -17,8 +18,11 @@ uint32_t *test_register(uintptr_t address)
     return &uart[(address - UART) / 4];
 }
 
-void maintenance_display(void) {}
-void usb_init(void) {}
+static jmp_buf boot;
+enum display_mode { KEEP, FEL, BOOTINFO };
+static enum display_mode screen;
+void maintenance_display(bool bootinfo) { screen = bootinfo ? BOOTINFO : FEL; }
+void usb_init(void) { longjmp(boot, 1); }
 void usb_poll(void) {}
 void debug_reset(void) {}
 void debug_poll(void) {}
@@ -28,6 +32,14 @@ unsigned usb_write(const uint8_t *p, unsigned n) { (void)p; (void)n; return 0; }
 static unsigned function(unsigned bank, unsigned pin)
 {
     return (REG32(BANK(bank) + (pin / 8) * 4) >> ((pin % 8) * 4)) & 15;
+}
+
+static void test_entry(unsigned mode, enum display_mode expected)
+{
+    screen = KEEP;
+    if (!setjmp(boot))
+        bridge_main(mode);
+    assert(screen == expected && bridge_web == !!(mode & 0x20));
 }
 
 static void assert_esp_outputs(bool en_gpio_high, bool boot_gpio_high)
@@ -158,5 +170,9 @@ int main(void)
     esp_poll();
     assert_esp_outputs(false, false);
     test_web_uart();
+    test_entry(0, FEL);
+    test_entry(1, KEEP);
+    test_entry(3, BOOTINFO);
+    test_entry(0x21, KEEP);
     puts("platform: pinmux, Web UART recovery, line coding, reset timing and queues passed");
 }

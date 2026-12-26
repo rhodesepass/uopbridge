@@ -20,6 +20,14 @@ PG13/PG6 假定直接连接、有效电平不反相。SWIO 发送阶段推挽驱
 
 Web 管理器和 CLI 使用同一份 `bridge-srgncity.bin`。偏移 0 的 FEL 入口和偏移 4 的齿轮救援入口仍使用 CDC + SWIO。Web 从 FEL 直接加载时使用偏移 20 的入口，偏移 24 的 `WEB1` 标识用于验证入口版本。DFU 交接仍进入偏移 8，M 模式从 Mostima 的标志位 5 选择 WebUSB。CLI 保持该位为零。
 
+新版 `srgnboot.bin` 将此桥压缩进救援段。统一首级从 BootInfo 检测到独立的
+`rescue_reason` 字段后，解压到 DDR 的 `0x41000000`，从偏移 28 启动。偏移 32 的
+`RSC1` 标识供构建和启动时核对。该入口保留 DDR，使用 SRAM `0x20080` 处的
+768 字节 BootInfo 绘制齿轮、设备信息和救援原因，启动 CDC + SWIO 并拉低 PG11。
+在 DDR 中绘制救援画面前先打开指令缓存，以满足 BMC 的 2.5 秒握手期限。
+数据缓存仍等到点屏后开启，确保 DE2 直接读到完整的帧缓冲。
+无须读取系统 NAND 或开机图。屏幕启动失败时返回原生 FEL。
+
 WebUSB 模式只枚举一个 vendor 接口，子类 0x45、协议 0x50，使用 EP3 的两个 bulk 端点，序列号取 D1s SID，与 APP 和 DFU 相同。除了原有 0x53 控制请求，0x54、value 0x4550、index 0 或 1 用于选择 115200 或 500000 波特率。切速成功后清空 UART 与 IN 端点积压的数据，保留 USB 数据切换位。
 
 WebUSB 桥启动时暂将 PG9 设为输入，复位 UART3，写入并读回 115200 8N1 配置后恢复串口复用，避免 ESP32-C3 启动输出阻塞分频设置。若 0x54/0 遇到接收忙或配置校验失败，且发送队列、FIFO 与移位寄存器均空，桥在该请求内按同样步骤恢复一次。恢复过程不触发 ESP32-C3 复位。发送未完成或恢复失败时请求仍返回 STALL。500000 切速和 CDC 接口不使用该恢复流程。
@@ -47,10 +55,11 @@ make CROSS_COMPILE=/path/to/riscv64-unknown-elf-
 bash boot.sh CROSS_COMPILE=/path/to/riscv64-unknown-elf-
 ```
 
-`make recovery` 编译 srgncity 的有屏救援镜像 `build-recovery/d1s-recovery-spl.bin`。
+为旧版 BMC 配套时，`make recovery` 额外编译独立的有屏救援镜像 `build-recovery/d1s-recovery-spl.bin`。
 救援画面从 bootinfo 的 `model` 读取型号，FEL 直启时显示 `ArkEPassNext`。救援首级包含 DDR2 初始化、BOE 屏点亮、偏移 `0x78..0x380` 的 `BI01` 启动/救援信息槽位和齿轮画面。它将 `bridge-srgncity.bin` 复制到 DDR `0x41000000`，从镜像偏移 4 进入。FEL 从镜像偏移 0 进入。DFU 的 M 模式入口位于偏移 8。镜像偏移 12 存放 `EPBRG001` 标识。主机在 FEL 时将同一镜像放到 `0x40110000`，srgnboot 在 DFU 前核对摘要，退出 DFU 后转交执行。该入口复用 DDR 和显示状态，避免重做内存训练。所有入口均在 USB 初始化后拉低 PG11 通知 BMC，使长按电源键 2 秒可关机。CLI 模式提供 USB 请求，包括 `0x52`（复位 D1s，进入由 BMC 预置的 FEL）及 `0x53`（结束维护或复位 BMC）。Buildroot 根目录运行
-`make uopbridge` 会将 FEL 串口桥和救援镜像安装到 `output/images/uopbridge/`。
-BMC 固件包依赖它。直接构建时可用 `RECOVERY_OUT=<目录>` 和 `BRIDGE_OUT=<目录>` 分别指定救援首级和桥的构建目录。
+`make uopbridge` 会将桥安装到 `output/images/uopbridge/`，再由新版 srgnboot
+通过 `BRIDGE_IMAGE` 读入。旧版首级配套构建还会安装独立救援镜像。
+直接构建时可用 `RECOVERY_OUT=<目录>` 和 `BRIDGE_OUT=<目录>` 分别指定图标及旧救援首级、桥的构建目录。
 
 手动加载等效命令：
 

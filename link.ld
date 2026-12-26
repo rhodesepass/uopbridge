@@ -27,6 +27,7 @@ SECTIONS {
     ASSERT(_start_rescue == _start + 4, "Recovery bridge entry must be at image offset 4")
     ASSERT(_start_dfu == _start + 8, "DFU bridge entry must be at image offset 8")
     ASSERT(_start_web == _start + 20, "WebUSB FEL entry must be at image offset 20")
+    ASSERT(_start_bootinfo == _start + 28, "BootInfo rescue entry must be at image offset 28")
     ASSERT(__bss_end <= __stack_top - 4096, "SRAM overflow: need 4 KiB stack")
     /DISCARD/ : { *(.eh_frame*) *(.comment) }
 }

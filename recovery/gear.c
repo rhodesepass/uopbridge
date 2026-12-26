@@ -121,11 +121,6 @@ static void draw_reason(u16 *fb, unsigned y, const char *reason, const char *att
 void recovery_render_screen(u16 *fb, ulong dram_bytes, const u32 sid[4],
                             const char *bootinfo, size_t bootinfo_size)
 {
-#ifdef UOPBRIDGE_FEL_SCREEN
-    /* Keep the BMC renderer and its strings out of the SRAM bridge. */
-    bootinfo = NULL;
-    bootinfo_size = 0;
-#endif
     char model[49] = "ArkEPassNext";
     memset(fb, 0, RECOVERY_WIDTH * RECOVERY_HEIGHT * sizeof(*fb));
     if (bootinfo)
